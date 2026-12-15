@@ -7,21 +7,39 @@ const path = require("path");
 const crypto = require("crypto");
 require("dotenv").config();
 
-const { initializeApp } = require("firebase-admin/app");
+const { initializeApp, cert } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore } = require("firebase-admin/firestore");
-const serviceAccount = require("./serviceAccountKey.json");
 
-const { cert } = require("firebase-admin/app");
+// FIREBASE INITIALIZATION
+// Render uses FIREBASE_SERVICE_ACCOUNT environment variable.
+// Local VS Code uses serviceAccountKey.json as fallback.
 
-initializeApp({
-  credential: cert(serviceAccount),
-});
+let serviceAccount;
+
+try {
+  if (process.env.FIREBASE_SERVICE_ACCOUNT) {
+    serviceAccount = JSON.parse(
+      process.env.FIREBASE_SERVICE_ACCOUNT
+    );
+  } else {
+    serviceAccount = require("./serviceAccountKey.json");
+  }
+
+  initializeApp({
+    credential: cert(serviceAccount),
+  });
+} catch (error) {
+  console.error("Firebase initialization failed:", error.message);
+  process.exit(1);
+}
 
 const adminAuth = getAuth();
 const adminDb = getFirestore();
+
 const app = express();
 
+// FIREBASE LOGIN VERIFICATION
 async function verifyFirebaseToken(req, res, next) {
   try {
     const authHeader = req.headers.authorization || "";
@@ -46,6 +64,7 @@ async function verifyFirebaseToken(req, res, next) {
   }
 }
 
+// ADMIN VERIFICATION
 function verifyAdmin(req, res, next) {
   if (!process.env.ADMIN_UID) {
     return res.status(500).json({
@@ -64,7 +83,6 @@ function verifyAdmin(req, res, next) {
   next();
 }
 
-
 app.use(cors());
 app.use(express.json());
 
@@ -79,7 +97,7 @@ if (!fs.existsSync(paymentFolder)) {
   fs.mkdirSync(paymentFolder, { recursive: true });
 }
 
-// EXISTING ADMIN FILE UPLOAD STORAGE
+// ADMIN FILE UPLOAD STORAGE
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     cb(null, uploadFolder);
@@ -174,6 +192,7 @@ const paymentUpload = multer({
   },
 });
 
+// BACKEND STATUS
 app.get("/", (req, res) => {
   res.json({
     success: true,
@@ -181,6 +200,7 @@ app.get("/", (req, res) => {
     status: "Server is running",
   });
 });
+
 // FIREBASE LOGIN TOKEN VERIFICATION
 app.post("/api/auth/verify", async (req, res) => {
   try {
@@ -195,7 +215,7 @@ app.post("/api/auth/verify", async (req, res) => {
 
     const token = authHeader.split("Bearer ")[1];
 
-    const decodedToken = await admin.auth().verifyIdToken(token);
+    const decodedToken = await adminAuth.verifyIdToken(token);
 
     res.json({
       success: true,
@@ -254,7 +274,6 @@ app.post(
 );
 
 // UPI QR UPLOAD
-
 app.post(
   "/api/admin/upload/qr",
   verifyFirebaseToken,
@@ -269,15 +288,11 @@ app.post(
         });
       }
 
-      const qrPath = path.join(uploadFolder, "upi-qr.png");
-
-      fs.copyFileSync(req.file.path, qrPath);
-
       res.json({
         success: true,
         message: "UPI QR uploaded successfully",
-        fileName: "upi-qr.png",
-        fileUrl: "/uploads/upi-qr.png",
+        fileName: req.file.filename,
+        fileUrl: `/uploads/${req.file.filename}`,
       });
     } catch (error) {
       console.error("QR upload error:", error);
@@ -290,10 +305,8 @@ app.post(
   }
 );
 
-
 // PAYMENT SCREENSHOT UPLOAD
-// Stored in private-payments, NOT publicly served by Express.
-
+// Stored privately in private-payments folder.
 
 app.post(
   "/api/payment/submit-proof",
@@ -326,7 +339,7 @@ app.post(
         });
       }
 
-      // Verify student's actual internship registration
+      // VERIFY STUDENT INTERNSHIP REGISTRATION
       const internshipRef = adminDb
         .collection("users")
         .doc(req.user.uid)
@@ -355,7 +368,7 @@ app.post(
         });
       }
 
-      // Check every task has Admin approval
+      // CHECK EVERY TASK IS ADMIN APPROVED
       const workflow = internship.workflow || [];
 
       const allTasksApproved =
@@ -371,7 +384,7 @@ app.post(
         });
       }
 
-      // Prevent multiple pending/approved payment requests
+      // PREVENT DUPLICATE PENDING / APPROVED PAYMENTS
       const existingPayments = await adminDb
         .collection("certificatePayments")
         .where("uid", "==", req.user.uid)
@@ -431,7 +444,7 @@ app.post(
   }
 );
 
-
+// STUDENT PAYMENT STATUS
 app.get(
   "/api/payment/my-status",
   verifyFirebaseToken,
@@ -489,7 +502,7 @@ app.get(
   }
 );
 
-
+// ADMIN VIEW PRIVATE PAYMENT SCREENSHOT
 app.get(
   "/api/admin/payment-proof/:paymentId",
   verifyFirebaseToken,
@@ -538,6 +551,7 @@ app.get(
   }
 );
 
+// ADMIN FETCH PENDING PAYMENTS
 app.get(
   "/api/admin/payments",
   verifyFirebaseToken,
@@ -569,6 +583,7 @@ app.get(
   }
 );
 
+// ADMIN APPROVE / REJECT PAYMENT
 app.post(
   "/api/admin/payments/:paymentId/review",
   verifyFirebaseToken,
@@ -625,14 +640,14 @@ app.post(
 
       res.status(500).json({
         success: false,
-        message: "Unable to review payment",
+        message: "Unable to review payments",
       });
     }
   }
 );
 
-
-// ACCESS ADMIN TEMPLATE FILES ONLY
+// PUBLIC ADMIN TEMPLATE FILES
+// Payment screenshots are NOT publicly served.
 app.use("/uploads", express.static(uploadFolder));
 
 // UPLOAD ERROR HANDLER
@@ -645,6 +660,7 @@ app.use((err, req, res, next) => {
   });
 });
 
+// START SERVER
 const PORT = process.env.PORT || 5000;
 
 app.listen(PORT, () => {
