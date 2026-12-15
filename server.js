@@ -12,8 +12,8 @@ const { getAuth } = require("firebase-admin/auth");
 const { getFirestore } = require("firebase-admin/firestore");
 
 // FIREBASE INITIALIZATION
-// Render uses FIREBASE_SERVICE_ACCOUNT environment variable.
-// Local VS Code uses serviceAccountKey.json as fallback.
+// Render: FIREBASE_SERVICE_ACCOUNT environment variable
+// Local: backend/serviceAccountKey.json
 
 let serviceAccount;
 
@@ -39,7 +39,11 @@ const adminDb = getFirestore();
 
 const app = express();
 
-// FIREBASE LOGIN VERIFICATION
+// CORS
+app.use(cors());
+app.use(express.json());
+
+// FIREBASE TOKEN VERIFICATION
 async function verifyFirebaseToken(req, res, next) {
   try {
     const authHeader = req.headers.authorization || "";
@@ -83,9 +87,7 @@ function verifyAdmin(req, res, next) {
   next();
 }
 
-app.use(cors());
-app.use(express.json());
-
+// STORAGE FOLDERS
 const uploadFolder = path.join(__dirname, "uploads");
 const paymentFolder = path.join(__dirname, "private-payments");
 
@@ -128,6 +130,7 @@ const storage = multer.diskStorage({
   },
 });
 
+// ADMIN FILE UPLOAD
 const upload = multer({
   storage,
 
@@ -170,6 +173,7 @@ const paymentStorage = multer.diskStorage({
   filename: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
     const uniqueName = `${crypto.randomUUID()}${ext}`;
+
     cb(null, uniqueName);
   },
 });
@@ -201,7 +205,7 @@ app.get("/", (req, res) => {
   });
 });
 
-// FIREBASE LOGIN TOKEN VERIFICATION
+// FIREBASE LOGIN VERIFICATION
 app.post("/api/auth/verify", async (req, res) => {
   try {
     const authHeader = req.headers.authorization || "";
@@ -305,16 +309,17 @@ app.post(
   }
 );
 
-// PAYMENT SCREENSHOT UPLOAD
-// Stored privately in private-payments folder.
-
+// STUDENT SUBMITS PAYMENT PROOF
 app.post(
   "/api/payment/submit-proof",
   verifyFirebaseToken,
   paymentUpload.single("screenshot"),
   async (req, res) => {
     try {
-      const registrationId = String(req.body.registrationId || "").trim();
+      const registrationId = String(
+        req.body.registrationId || ""
+      ).trim();
+
       const utr = String(req.body.utr || "").trim();
       const duration = String(req.body.duration || "").trim();
 
@@ -330,7 +335,12 @@ app.post(
         });
       }
 
-      if (!registrationId || !utr || utr.length < 6 || !fees[duration]) {
+      if (
+        !registrationId ||
+        !utr ||
+        utr.length < 6 ||
+        !fees[duration]
+      ) {
         fs.unlinkSync(req.file.path);
 
         return res.status(400).json({
@@ -339,7 +349,7 @@ app.post(
         });
       }
 
-      // VERIFY STUDENT INTERNSHIP REGISTRATION
+      // VERIFY INTERNSHIP REGISTRATION
       const internshipRef = adminDb
         .collection("users")
         .doc(req.user.uid)
@@ -368,12 +378,14 @@ app.post(
         });
       }
 
-      // CHECK EVERY TASK IS ADMIN APPROVED
+      // CHECK ALL TASKS APPROVED
       const workflow = internship.workflow || [];
 
       const allTasksApproved =
         workflow.length > 0 &&
-        workflow.every((task) => task.status === "approved");
+        workflow.every(
+          (task) => task.status === "approved"
+        );
 
       if (!allTasksApproved) {
         fs.unlinkSync(req.file.path);
@@ -384,17 +396,23 @@ app.post(
         });
       }
 
-      // PREVENT DUPLICATE PENDING / APPROVED PAYMENTS
+      // PREVENT DUPLICATE PAYMENT REQUEST
       const existingPayments = await adminDb
         .collection("certificatePayments")
         .where("uid", "==", req.user.uid)
         .where("registrationId", "==", registrationId)
         .get();
 
-      const alreadyPaidOrPending = existingPayments.docs.some((doc) => {
-        const status = doc.data().paymentStatus;
-        return status === "pending" || status === "approved";
-      });
+      const alreadyPaidOrPending = existingPayments.docs.some(
+        (doc) => {
+          const status = doc.data().paymentStatus;
+
+          return (
+            status === "pending" ||
+            status === "approved"
+          );
+        }
+      );
 
       if (alreadyPaidOrPending) {
         fs.unlinkSync(req.file.path);
@@ -405,6 +423,7 @@ app.post(
         });
       }
 
+      // SAVE PAYMENT DETAILS
       const paymentRef = adminDb
         .collection("certificatePayments")
         .doc();
@@ -474,7 +493,9 @@ app.get(
         });
       }
 
-      const payments = snapshot.docs.map((doc) => doc.data());
+      const payments = snapshot.docs.map(
+        (doc) => doc.data()
+      );
 
       payments.sort(
         (a, b) =>
@@ -530,7 +551,10 @@ app.get(
         });
       }
 
-      const proofPath = path.join(paymentFolder, proofFile);
+      const proofPath = path.join(
+        paymentFolder,
+        proofFile
+      );
 
       if (!fs.existsSync(proofPath)) {
         return res.status(404).json({
@@ -563,10 +587,12 @@ app.get(
         .where("paymentStatus", "==", "pending")
         .get();
 
-      const payments = snapshot.docs.map((doc) => ({
-        ...doc.data(),
-        paymentId: doc.id,
-      }));
+      const payments = snapshot.docs.map(
+        (doc) => ({
+          ...doc.data(),
+          paymentId: doc.id,
+        })
+      );
 
       res.json({
         success: true,
@@ -590,9 +616,13 @@ app.post(
   verifyAdmin,
   async (req, res) => {
     try {
-      const action = String(req.body.action || "").toLowerCase();
+      const action = String(
+        req.body.action || ""
+      ).toLowerCase();
 
-      if (!["approve", "reject"].includes(action)) {
+      if (
+        !["approve", "reject"].includes(action)
+      ) {
         return res.status(400).json({
           success: false,
           message: "Action must be approve or reject",
@@ -622,7 +652,11 @@ app.post(
       }
 
       await paymentRef.update({
-        paymentStatus: action === "approve" ? "approved" : "rejected",
+        paymentStatus:
+          action === "approve"
+            ? "approved"
+            : "rejected",
+
         reviewedAt: new Date().toISOString(),
         reviewedBy: req.user.uid,
       });
@@ -633,7 +667,11 @@ app.post(
           action === "approve"
             ? "Payment approved successfully"
             : "Payment rejected",
-        paymentStatus: action === "approve" ? "approved" : "rejected",
+
+        paymentStatus:
+          action === "approve"
+            ? "approved"
+            : "rejected",
       });
     } catch (error) {
       console.error("Payment review error:", error);
@@ -648,7 +686,10 @@ app.post(
 
 // PUBLIC ADMIN TEMPLATE FILES
 // Payment screenshots are NOT publicly served.
-app.use("/uploads", express.static(uploadFolder));
+app.use(
+  "/uploads",
+  express.static(uploadFolder)
+);
 
 // UPLOAD ERROR HANDLER
 app.use((err, req, res, next) => {
