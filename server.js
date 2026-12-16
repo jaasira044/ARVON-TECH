@@ -7,43 +7,28 @@ const path = require("path");
 const crypto = require("crypto");
 require("dotenv").config();
 
-const { initializeApp, cert } = require("firebase-admin/app");
+const { initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore } = require("firebase-admin/firestore");
 
-// FIREBASE INITIALIZATION
-// Render: FIREBASE_SERVICE_ACCOUNT environment variable
-// Local: backend/serviceAccountKey.json
 
-let serviceAccount;
+const { cert } = require("firebase-admin/app");
 
-try {
-  if (process.env.FIREBASE_SERVICE_ACCOUNT) {
-    serviceAccount = JSON.parse(
-      process.env.FIREBASE_SERVICE_ACCOUNT
-    );
-  } else {
-    serviceAccount = require("./serviceAccountKey.json");
-  }
+const serviceAccount = JSON.parse(
+  process.env.FIREBASE_SERVICE_ACCOUNT
+);
 
-  initializeApp({
-    credential: cert(serviceAccount),
-  });
-} catch (error) {
-  console.error("Firebase initialization failed:", error.message);
-  process.exit(1);
-}
+initializeApp({
+  credential: cert({
+    ...serviceAccount,
+    private_key: serviceAccount.private_key.replace(/\\n/g, "\n"),
+  }),
+});
 
 const adminAuth = getAuth();
 const adminDb = getFirestore();
-
 const app = express();
 
-// CORS
-app.use(cors());
-app.use(express.json());
-
-// FIREBASE TOKEN VERIFICATION
 async function verifyFirebaseToken(req, res, next) {
   try {
     const authHeader = req.headers.authorization || "";
@@ -68,7 +53,6 @@ async function verifyFirebaseToken(req, res, next) {
   }
 }
 
-// ADMIN VERIFICATION
 function verifyAdmin(req, res, next) {
   if (!process.env.ADMIN_UID) {
     return res.status(500).json({
@@ -87,7 +71,10 @@ function verifyAdmin(req, res, next) {
   next();
 }
 
-// STORAGE FOLDERS
+
+app.use(cors());
+app.use(express.json());
+
 const uploadFolder = path.join(__dirname, "uploads");
 const paymentFolder = path.join(__dirname, "private-payments");
 
@@ -99,7 +86,7 @@ if (!fs.existsSync(paymentFolder)) {
   fs.mkdirSync(paymentFolder, { recursive: true });
 }
 
-// ADMIN FILE UPLOAD STORAGE
+// EXISTING ADMIN FILE UPLOAD STORAGE
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     cb(null, uploadFolder);
@@ -130,7 +117,6 @@ const storage = multer.diskStorage({
   },
 });
 
-// ADMIN FILE UPLOAD
 const upload = multer({
   storage,
 
@@ -173,7 +159,6 @@ const paymentStorage = multer.diskStorage({
   filename: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
     const uniqueName = `${crypto.randomUUID()}${ext}`;
-
     cb(null, uniqueName);
   },
 });
@@ -196,7 +181,6 @@ const paymentUpload = multer({
   },
 });
 
-// BACKEND STATUS
 app.get("/", (req, res) => {
   res.json({
     success: true,
@@ -204,8 +188,7 @@ app.get("/", (req, res) => {
     status: "Server is running",
   });
 });
-
-// FIREBASE LOGIN VERIFICATION
+// FIREBASE LOGIN TOKEN VERIFICATION
 app.post("/api/auth/verify", async (req, res) => {
   try {
     const authHeader = req.headers.authorization || "";
@@ -219,7 +202,7 @@ app.post("/api/auth/verify", async (req, res) => {
 
     const token = authHeader.split("Bearer ")[1];
 
-    const decodedToken = await adminAuth.verifyIdToken(token);
+    const decodedToken = await admin.auth().verifyIdToken(token);
 
     res.json({
       success: true,
@@ -278,12 +261,11 @@ app.post(
 );
 
 // UPI QR UPLOAD
+
 app.post(
   "/api/admin/upload/qr",
   verifyFirebaseToken,
-  verifyAdmin,
-  upload.single("qr"),
-  (req, res) => {
+    (req, res) => {
     try {
       if (!req.file) {
         return res.status(400).json({
@@ -292,11 +274,15 @@ app.post(
         });
       }
 
+      const qrPath = path.join(uploadFolder, "upi-qr.png");
+
+      fs.copyFileSync(req.file.path, qrPath);
+
       res.json({
         success: true,
         message: "UPI QR uploaded successfully",
-        fileName: req.file.filename,
-        fileUrl: `/uploads/${req.file.filename}`,
+        fileName: "upi-qr.png",
+        fileUrl: "/uploads/upi-qr.png",
       });
     } catch (error) {
       console.error("QR upload error:", error);
@@ -309,17 +295,18 @@ app.post(
   }
 );
 
-// STUDENT SUBMITS PAYMENT PROOF
+
+// PAYMENT SCREENSHOT UPLOAD
+// Stored in private-payments, NOT publicly served by Express.
+
+
 app.post(
   "/api/payment/submit-proof",
   verifyFirebaseToken,
   paymentUpload.single("screenshot"),
   async (req, res) => {
     try {
-      const registrationId = String(
-        req.body.registrationId || ""
-      ).trim();
-
+      const registrationId = String(req.body.registrationId || "").trim();
       const utr = String(req.body.utr || "").trim();
       const duration = String(req.body.duration || "").trim();
 
@@ -335,12 +322,7 @@ app.post(
         });
       }
 
-      if (
-        !registrationId ||
-        !utr ||
-        utr.length < 6 ||
-        !fees[duration]
-      ) {
+      if (!registrationId || !utr || utr.length < 6 || !fees[duration]) {
         fs.unlinkSync(req.file.path);
 
         return res.status(400).json({
@@ -349,7 +331,7 @@ app.post(
         });
       }
 
-      // VERIFY INTERNSHIP REGISTRATION
+      // Verify student's actual internship registration
       const internshipRef = adminDb
         .collection("users")
         .doc(req.user.uid)
@@ -378,14 +360,12 @@ app.post(
         });
       }
 
-      // CHECK ALL TASKS APPROVED
+      // Check every task has Admin approval
       const workflow = internship.workflow || [];
 
       const allTasksApproved =
         workflow.length > 0 &&
-        workflow.every(
-          (task) => task.status === "approved"
-        );
+        workflow.every((task) => task.status === "approved");
 
       if (!allTasksApproved) {
         fs.unlinkSync(req.file.path);
@@ -396,23 +376,17 @@ app.post(
         });
       }
 
-      // PREVENT DUPLICATE PAYMENT REQUEST
+      // Prevent multiple pending/approved payment requests
       const existingPayments = await adminDb
         .collection("certificatePayments")
         .where("uid", "==", req.user.uid)
         .where("registrationId", "==", registrationId)
         .get();
 
-      const alreadyPaidOrPending = existingPayments.docs.some(
-        (doc) => {
-          const status = doc.data().paymentStatus;
-
-          return (
-            status === "pending" ||
-            status === "approved"
-          );
-        }
-      );
+      const alreadyPaidOrPending = existingPayments.docs.some((doc) => {
+        const status = doc.data().paymentStatus;
+        return status === "pending" || status === "approved";
+      });
 
       if (alreadyPaidOrPending) {
         fs.unlinkSync(req.file.path);
@@ -423,7 +397,6 @@ app.post(
         });
       }
 
-      // SAVE PAYMENT DETAILS
       const paymentRef = adminDb
         .collection("certificatePayments")
         .doc();
@@ -463,7 +436,7 @@ app.post(
   }
 );
 
-// STUDENT PAYMENT STATUS
+
 app.get(
   "/api/payment/my-status",
   verifyFirebaseToken,
@@ -493,9 +466,7 @@ app.get(
         });
       }
 
-      const payments = snapshot.docs.map(
-        (doc) => doc.data()
-      );
+      const payments = snapshot.docs.map((doc) => doc.data());
 
       payments.sort(
         (a, b) =>
@@ -523,7 +494,7 @@ app.get(
   }
 );
 
-// ADMIN VIEW PRIVATE PAYMENT SCREENSHOT
+
 app.get(
   "/api/admin/payment-proof/:paymentId",
   verifyFirebaseToken,
@@ -551,10 +522,7 @@ app.get(
         });
       }
 
-      const proofPath = path.join(
-        paymentFolder,
-        proofFile
-      );
+      const proofPath = path.join(paymentFolder, proofFile);
 
       if (!fs.existsSync(proofPath)) {
         return res.status(404).json({
@@ -575,7 +543,6 @@ app.get(
   }
 );
 
-// ADMIN FETCH PENDING PAYMENTS
 app.get(
   "/api/admin/payments",
   verifyFirebaseToken,
@@ -587,12 +554,10 @@ app.get(
         .where("paymentStatus", "==", "pending")
         .get();
 
-      const payments = snapshot.docs.map(
-        (doc) => ({
-          ...doc.data(),
-          paymentId: doc.id,
-        })
-      );
+      const payments = snapshot.docs.map((doc) => ({
+        ...doc.data(),
+        paymentId: doc.id,
+      }));
 
       res.json({
         success: true,
@@ -609,20 +574,15 @@ app.get(
   }
 );
 
-// ADMIN APPROVE / REJECT PAYMENT
 app.post(
   "/api/admin/payments/:paymentId/review",
   verifyFirebaseToken,
   verifyAdmin,
   async (req, res) => {
     try {
-      const action = String(
-        req.body.action || ""
-      ).toLowerCase();
+      const action = String(req.body.action || "").toLowerCase();
 
-      if (
-        !["approve", "reject"].includes(action)
-      ) {
+      if (!["approve", "reject"].includes(action)) {
         return res.status(400).json({
           success: false,
           message: "Action must be approve or reject",
@@ -652,11 +612,7 @@ app.post(
       }
 
       await paymentRef.update({
-        paymentStatus:
-          action === "approve"
-            ? "approved"
-            : "rejected",
-
+        paymentStatus: action === "approve" ? "approved" : "rejected",
         reviewedAt: new Date().toISOString(),
         reviewedBy: req.user.uid,
       });
@@ -667,29 +623,22 @@ app.post(
           action === "approve"
             ? "Payment approved successfully"
             : "Payment rejected",
-
-        paymentStatus:
-          action === "approve"
-            ? "approved"
-            : "rejected",
+        paymentStatus: action === "approve" ? "approved" : "rejected",
       });
     } catch (error) {
       console.error("Payment review error:", error);
 
       res.status(500).json({
         success: false,
-        message: "Unable to review payments",
+        message: "Unable to review payment",
       });
     }
   }
 );
 
-// PUBLIC ADMIN TEMPLATE FILES
-// Payment screenshots are NOT publicly served.
-app.use(
-  "/uploads",
-  express.static(uploadFolder)
-);
+
+// ACCESS ADMIN TEMPLATE FILES ONLY
+app.use("/uploads", express.static(uploadFolder));
 
 // UPLOAD ERROR HANDLER
 app.use((err, req, res, next) => {
@@ -701,7 +650,6 @@ app.use((err, req, res, next) => {
   });
 });
 
-// START SERVER
 const PORT = process.env.PORT || 5000;
 
 app.listen(PORT, () => {
