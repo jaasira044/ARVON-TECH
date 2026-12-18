@@ -556,6 +556,7 @@ app.get(
 
       const payments = snapshot.docs.map((doc) => ({
         ...doc.data(),
+        id: doc.id,
         paymentId: doc.id,
       }));
 
